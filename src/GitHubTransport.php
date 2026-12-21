@@ -71,6 +71,7 @@ final class GitHubTransport implements Plugin
         $method = strtoupper($request->getMethod());
         $url = (string) $request->getUri();
         self::refuseDotSegments($request);
+        $secret = self::credential($request);
         $idempotent = in_array($method, self::IDEMPOTENT, true);
         $serverRetries = 0;
         $rateLimitRetried = false;
@@ -88,7 +89,10 @@ final class GitHubTransport implements Plugin
                     continue;
                 }
 
-                throw new GitException(GitErrorCode::Unknown, "GitHub API 0 {$method} {$url}: network error: {$e->getMessage()}");
+                $reason = self::scrub($e->getMessage(), $secret);
+                unset($e);
+
+                throw new GitException(GitErrorCode::Unknown, "GitHub API 0 {$method} {$url}: network error: {$reason}");
             }
 
             $status = $response->getStatusCode();
@@ -113,7 +117,7 @@ final class GitHubTransport implements Plugin
                     continue;
                 }
 
-                throw self::error($method, $url, $response, $message, true, $wait);
+                throw self::error($method, $url, $response, $message, true, $wait, $secret);
             }
 
             if ($idempotent && in_array($status, self::RETRYABLE_STATUS, true) && $serverRetries < self::RETRIES) {
@@ -124,7 +128,7 @@ final class GitHubTransport implements Plugin
                 continue;
             }
 
-            throw self::error($method, $url, $response, $message, false, null);
+            throw self::error($method, $url, $response, $message, false, null, $secret);
         }
     }
 
@@ -253,7 +257,28 @@ final class GitHubTransport implements Plugin
         return new GitException(GitErrorCode::Unknown, 'GitHub sent a pagination Link header longer than '.self::MAX_LINK_HEADER_LENGTH.' characters. It was not parsed, and the page was not returned, because the list may be incomplete.');
     }
 
-    private static function error(string $method, string $url, ResponseInterface $response, ?string $message, bool $rateLimited, ?int $retryAfter): GitException
+    /**
+     * The credential the request carries, from its `Authorization` header (the
+     * part after the scheme), so it can be scrubbed from anything the server
+     * echoes back. Null when there is none, or it is too short to scrub
+     * without mangling unrelated text.
+     */
+    private static function credential(RequestInterface $request): ?string
+    {
+        $header = trim($request->getHeaderLine('Authorization'));
+        $space = strpos($header, ' ');
+        $secret = $space === false ? $header : trim(substr($header, $space + 1));
+
+        return strlen($secret) >= 8 ? $secret : null;
+    }
+
+    /** Remove this exact credential from text, whatever its shape. A server can echo it back. */
+    private static function scrub(string $text, ?string $secret): string
+    {
+        return $secret === null ? $text : str_replace($secret, '[REDACTED]', $text);
+    }
+
+    private static function error(string $method, string $url, ResponseInterface $response, ?string $message, bool $rateLimited, ?int $retryAfter, #[\SensitiveParameter] ?string $secret = null): GitException
     {
         $status = $response->getStatusCode();
         $what = $message ?? "HTTP {$status}";
@@ -263,7 +288,7 @@ final class GitHubTransport implements Plugin
             $text .= ". Retry after {$retryAfter} seconds.";
         }
 
-        return new GitException(self::errorCode($status, $rateLimited), $text, $status);
+        return new GitException(self::errorCode($status, $rateLimited), self::scrub($text, $secret), $status);
     }
 
     /**

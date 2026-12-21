@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The token no longer appears in exception messages.** An error built from
+  GitHub's response body, or from a network failure, carried whatever the
+  server or proxy said, so a server that echoed the request's credential put it
+  in the `GitException` message, and from there into logs. The credential the
+  request carries is now scrubbed (`[REDACTED]`) from every such message,
+  whatever its shape. `withToken()` also refuses a token that is blank or holds
+  whitespace or a control character, with `invalid_argument` and before
+  anything is sent: a token with a stray newline used to reach the PSR-7
+  header check, whose exception message quoted the whole header, token
+  included.
+
+  **What you must do:** upgrade. If your logs may hold such messages, rotate
+  the token. A token read from an environment variable with a trailing
+  newline is now an error rather than a leak: trim it.
 - **The token is no longer sent to another origin on a redirect.** knplabs'
   redirect handling re-sends a redirected request with the `Authorization`
   header, wherever the `Location` points, so a redirect from the API host (or

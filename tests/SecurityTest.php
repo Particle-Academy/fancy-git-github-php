@@ -30,6 +30,56 @@ function secCaught(callable $call): GitException
     throw new RuntimeException('Expected a GitException, and none was thrown.');
 }
 
+// ---- the token never appears in a message
+
+/** A token of no recognisable shape, so fancy-git's generic redaction cannot stand in for the adapter's own scrub. */
+const SEC_TOKEN = 'Zq7Lm2Vx9Pw4-opaque';
+
+function secEveryText(Throwable $e): string
+{
+    $text = '';
+    for ($t = $e; $t !== null; $t = $t->getPrevious()) {
+        $text .= $t->getMessage()."\n".$t->getTraceAsString()."\n";
+    }
+
+    return $text;
+}
+
+test('an error body that echoes the token is scrubbed', function (int $status, array $headers, string $message) {
+    $github = new FakeGitHub([FakeGitHub::json(['message' => $message], $status, $headers)]);
+
+    $e = secCaught(fn () => $github->provider(token: SEC_TOKEN)->createIssue(SEC_REF, ['title' => 'T']));
+
+    expect($e->getMessage())->not->toContain(SEC_TOKEN)
+        ->and($e->getMessage())->toContain('[REDACTED]');
+})->with([
+    '401' => [401, [], 'bad credentials '.SEC_TOKEN],
+    '422' => [422, [], 'Validation failed for '.SEC_TOKEN.SEC_TOKEN],
+    'rate limit' => [429, ['Retry-After' => '600'], 'slow down '.SEC_TOKEN],
+]);
+
+test('a network failure that names the token is scrubbed', function () {
+    $failure = new Http\Client\Exception\NetworkException('proxy refused '.SEC_TOKEN, new GuzzleHttp\Psr7\Request('POST', 'https://api.github.com/x'));
+    $github = new FakeGitHub([$failure]);
+
+    $e = secCaught(fn () => $github->provider(token: SEC_TOKEN)->createIssue(SEC_REF, ['title' => 'T']));
+
+    expect($e->getPrevious())->toBeNull()
+        ->and(secEveryText($e))->not->toContain(SEC_TOKEN);
+});
+
+test('a malformed token is refused by withToken without echoing it', function (string $token) {
+    $e = secCaught(fn () => FancyGit\GitHub\GitHubProvider::withToken($token)->repository(SEC_REF));
+
+    expect($e->errorCode)->toBe(GitErrorCode::InvalidArgument)
+        ->and(secEveryText($e))->not->toContain(trim($token));
+})->with([
+    'trailing newline' => [SEC_TOKEN."\n"],
+    'header injection' => [SEC_TOKEN."\r\nX-Evil: 1"],
+    'inner space' => ['Zq7Lm2Vx9 Pw4-opaque'],
+    'a NUL' => ["Zq7Lm2Vx9\0Pw4-opaque"],
+]);
+
 // ---- the token never follows a redirect to another origin
 
 test('a redirect to another origin is never followed', function (int $status, string $location) {

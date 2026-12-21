@@ -40,8 +40,15 @@ final class GitHubProvider implements GitProvider, IssueProvider
      *                           Octokit-style base URL (`…/api/v3`). knplabs adds
      *                           the `/api/v3` path itself and keeps only the host.
      */
-    public static function withToken(string $token, string $baseUrl = 'https://api.github.com'): self
+    public static function withToken(#[\SensitiveParameter] string $token, string $baseUrl = 'https://api.github.com'): self
     {
+        // Visible ASCII only, checked here because the PSR-7 header check that
+        // would otherwise catch a stray newline quotes the whole header value,
+        // token included, in its exception message.
+        // `\z`, not `$`: PCRE's `$` also matches before a trailing newline.
+        if (preg_match('/^[\x21-\x7E]+\z/', $token) !== 1) {
+            throw new GitException(GitErrorCode::InvalidArgument, 'The GitHub token is blank or contains whitespace or control characters, which no GitHub token does. Nothing was sent.');
+        }
         $baseUrl = rtrim($baseUrl, '/');
 
         // The Enterprise URL goes in through the constructor. knplabs'
