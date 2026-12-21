@@ -6,12 +6,15 @@ namespace FancyGit\GitHub;
 
 use FancyGit\Error\GitErrorCode;
 use FancyGit\Error\GitException;
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
 use Http\Client\Common\Plugin;
 use Http\Client\Promise\HttpFulfilledPromise;
 use Http\Promise\Promise;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\UriInterface;
 
 /**
  * The adapter's own rules for every request knplabs sends, as one HTTP plugin
@@ -29,6 +32,9 @@ use Psr\Http\Message\ResponseInterface;
  * - **A 5xx or a network failure is retried** up to {@see self::RETRIES} times
  *   with backoff, for idempotent methods only. A POST is never replayed: a
  *   gateway error can arrive after GitHub already created the thing.
+ * - **A redirect is followed only for a GET to the same origin.** Any other
+ *   is a `GitException`, because knplabs re-adds the token to a redirected
+ *   request whatever host it names.
  * - **A `Link` header over {@see self::MAX_LINK_HEADER_LENGTH} is refused**,
  *   not ignored: ignoring it would end a walk early with a list that reads as
  *   complete.
@@ -46,6 +52,8 @@ final class GitHubTransport implements Plugin
     private const IDEMPOTENT = ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'];
 
     private const RETRYABLE_STATUS = [500, 502, 503, 504];
+
+    private const REDIRECT_STATUS = [301, 302, 303, 307, 308];
 
     /** @var \Closure(int): void */
     private readonly \Closure $sleep;
@@ -84,6 +92,9 @@ final class GitHubTransport implements Plugin
             }
 
             $status = $response->getStatusCode();
+            if ($status >= 300 && $status < 400 && $status !== 304) {
+                self::refuseRedirect($method, $url, $request, $response);
+            }
             if ($status < 400) {
                 self::refuseOversizedLink($response);
 
@@ -174,6 +185,45 @@ final class GitHubTransport implements Plugin
         }
 
         return null;
+    }
+
+    /**
+     * Let knplabs' RedirectPlugin follow a redirect only when it is a GET to
+     * the SAME origin (scheme, host and port). knplabs re-runs a redirected
+     * request through its whole plugin stack, so its Authentication plugin
+     * puts the token back on whatever the Location names: stripping the
+     * header is not possible from here, so anything else is refused. A write
+     * is never redirected, because the body would be replayed.
+     */
+    private static function refuseRedirect(string $method, string $url, RequestInterface $request, ResponseInterface $response): void
+    {
+        $status = $response->getStatusCode();
+        $location = $response->getHeaderLine('Location');
+        $sameOrigin = false;
+        if ($location !== '' && preg_match('/[\x00-\x20\x7F\\\\]/', $location) !== 1) {
+            try {
+                $target = UriResolver::resolve($request->getUri(), new Uri($location));
+                $sameOrigin = self::origin($target) === self::origin($request->getUri());
+            } catch (\InvalidArgumentException) {
+                $sameOrigin = false;
+            }
+        }
+
+        if ($method !== 'GET' || ! in_array($status, self::REDIRECT_STATUS, true) || ! $sameOrigin) {
+            throw new GitException(GitErrorCode::Unknown, "GitHub API {$status} {$method} {$url}: a redirect this adapter does not follow. Only a GET to the same origin is followed, so the token stays with the base URL.", $status);
+        }
+    }
+
+    private static function origin(UriInterface $uri): string
+    {
+        $scheme = strtolower($uri->getScheme());
+        $port = $uri->getPort() ?? match ($scheme) {
+            'https' => 443,
+            'http' => 80,
+            default => 0,
+        };
+
+        return $scheme.'://'.strtolower($uri->getHost()).':'.$port;
     }
 
     /**

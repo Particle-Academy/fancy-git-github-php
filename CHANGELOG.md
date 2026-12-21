@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The token is no longer sent to another origin on a redirect.** knplabs'
+  redirect handling re-sends a redirected request with the `Authorization`
+  header, wherever the `Location` points, so a redirect from the API host (or
+  anything able to answer for it) to another host, another port, or plain
+  `http` received the token. The adapter now lets a redirect be followed only
+  for a GET to the same origin (scheme, host and port), which is what GitHub's
+  own redirects for a renamed repository are. Any other redirect, and any
+  redirect of a write, is a `GitException` with code `unknown`, and nothing is
+  sent to the new location.
+
+  **What you must do:** upgrade. If a token may have been exposed this way
+  (an Enterprise host or proxy you do not control answered with a redirect),
+  rotate it. If you deliberately point the adapter at a host that redirects to
+  another, use the final host as the base URL.
 - **A malformed `Link` or `Retry-After` header from the server can no longer
   crash a call or stall it.** A `Link` header whose `rel=` had no value made
   `GitHubTransport::nextLink()` throw an uncaught `ValueError` instead of a

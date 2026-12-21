@@ -30,6 +30,40 @@ function secCaught(callable $call): GitException
     throw new RuntimeException('Expected a GitException, and none was thrown.');
 }
 
+// ---- the token never follows a redirect to another origin
+
+test('a redirect to another origin is never followed', function (int $status, string $location) {
+    $github = new FakeGitHub([new GuzzleHttp\Psr7\Response($status, ['Location' => $location]), FakeGitHub::json(secRepo())]);
+
+    $e = secCaught(fn () => $github->provider()->repository(SEC_REF));
+
+    expect($e->errorCode)->toBe(GitErrorCode::Unknown)
+        ->and($github->count())->toBe(1);
+})->with([301, 302, 303, 307, 308])->with([
+    'another host' => ['https://evil.example/steal'],
+    'a downgrade to http' => ['http://api.github.com/repos/acme/app'],
+    'another port' => ['https://api.github.com:444/x'],
+    'a lookalike host' => ['https://api.github.com.evil.example/x'],
+    'scheme-relative' => ['//evil.example/x'],
+]);
+
+test('a renamed repository redirect on the same origin is followed, with the token', function () {
+    $github = new FakeGitHub([new GuzzleHttp\Psr7\Response(301, ['Location' => '/repositories/42']), FakeGitHub::json(secRepo())]);
+
+    expect($github->provider()->repository(SEC_REF)['id'])->toBe('42')
+        ->and($github->count())->toBe(2)
+        ->and((string) $github->requests[1]->getUri())->toBe('https://api.github.com/repositories/42')
+        ->and($github->requests[1]->getHeaderLine('Authorization'))->toBe('token tkn');
+});
+
+test('a write is never redirected, even on the same origin', function (int $status) {
+    $github = new FakeGitHub([new GuzzleHttp\Psr7\Response($status, ['Location' => '/x']), FakeGitHub::json(['id' => 1])]);
+
+    secCaught(fn () => $github->provider()->createIssue(SEC_REF, ['title' => 'T']));
+
+    expect($github->count())->toBe(1);
+})->with([307, 308]);
+
 // ---- owner, name and refs cannot move the request
 
 test('an owner or name that is not one plain segment is refused before anything is sent', function (string $field, string $value) {
