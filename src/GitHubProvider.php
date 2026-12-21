@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace FancyGit\GitHub;
 
+use FancyGit\Error\GitErrorCode;
+use FancyGit\Error\GitException;
 use FancyGit\Provider\GitProvider;
 use FancyGit\Provider\IssueProvider;
 use Github\Client;
@@ -76,6 +78,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function repository(array $ref): array
     {
+        self::repo($ref);
         $data = $this->client->api('repo')->show($ref['owner'], $ref['name']);
 
         return [
@@ -92,6 +95,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function listReviews(array $ref, array $query = []): array
     {
+        self::repo($ref);
         $state = match ($query['state'] ?? null) {
             'merged', 'closed' => 'closed',
             'open', 'draft' => 'open',
@@ -106,6 +110,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function getReview(array $ref, int $number): array
     {
+        self::repo($ref);
         $data = $this->client->api('pull_request')->show($ref['owner'], $ref['name'], $number);
 
         return $this->mapReview($data) + [
@@ -118,6 +123,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function createReview(array $ref, array $input): array
     {
+        self::repo($ref);
         // Sent directly: knplabs' PullRequest::create() refuses a pull request
         // with neither `body` nor `issue` before sending it, but GitHub accepts
         // one with only a title, and the TypeScript twin sends it. Only the
@@ -143,6 +149,9 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function compare(array $ref, string $base, string $head): array
     {
+        self::repo($ref);
+        self::revision($base, 'base');
+        self::revision($head, 'head');
         $data = $this->client->api('repo')->commits()->compare($ref['owner'], $ref['name'], $base, $head);
 
         return [
@@ -165,7 +174,9 @@ final class GitHubProvider implements GitProvider, IssueProvider
     {
         // A commit carries both check runs and commit statuses; a summary that
         // dropped either would report a red commit as green.
-        $repo = $this->client->api('repo');
+        self::repo($ref);
+        self::revision($revision, 'revision');
+        $repo =$this->client->api('repo');
         $runs = $repo->checkRuns()->allForReference($ref['owner'], $ref['name'], $revision);
         $statuses = $repo->statuses()->combined($ref['owner'], $ref['name'], $revision);
 
@@ -197,6 +208,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
      */
     public function listIssues(array $ref, array $query = []): array
     {
+        self::repo($ref);
         $page = (int) ($query['cursor'] ?? 1);
         $perPage = (int) ($query['limit'] ?? 30);
         $params = [
@@ -245,6 +257,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function getIssue(array $ref, int $number): array
     {
+        self::repo($ref);
         $data = $this->client->api('issue')->show($ref['owner'], $ref['name'], $number);
 
         if (isset($data['pull_request'])) {
@@ -262,6 +275,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function createIssue(array $ref, array $input): array
     {
+        self::repo($ref);
         $params = ['title' => $input['title']];
         foreach (['body' => 'body', 'labels' => 'labels', 'assignees' => 'assignees'] as $from => $to) {
             if (! empty($input[$from])) {
@@ -281,6 +295,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
      */
     public function updateIssue(array $ref, int $number, array $input): array
     {
+        self::repo($ref);
         $params = [];
         foreach (['title', 'body', 'state', 'labels', 'assignees'] as $key) {
             if (array_key_exists($key, $input)) {
@@ -293,6 +308,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function commentOnIssue(array $ref, int $number, string $body): array
     {
+        self::repo($ref);
         $data = $this->client->api('issue')->comments()->create($ref['owner'], $ref['name'], $number, ['body' => $body]);
 
         return ['id' => (string) $data['id'], 'webUrl' => $data['html_url']];
@@ -336,6 +352,36 @@ final class GitHubProvider implements GitProvider, IssueProvider
             'targetBranch' => $item['base']['ref'],
             'author' => $item['user']['login'] ?? 'unknown',
         ];
+    }
+
+    /**
+     * Refuse an owner or name that is not one plain path segment. knplabs
+     * builds the path with rawurlencode(), and rawurlencode('..') is `..`, so
+     * an owner of `..` would move the request to another endpoint carrying the
+     * same token. The value is not echoed: it may hold control characters.
+     */
+    private static function repo(array $ref): void
+    {
+        foreach (['owner' => 'owner', 'name' => 'repository name'] as $key => $label) {
+            $value = $ref[$key] ?? null;
+            if (! is_string($value) || $value === '' || $value === '.' || $value === '..' || preg_match('#[/\\\\\x00-\x20\x7F]#', $value) === 1) {
+                throw new GitException(GitErrorCode::InvalidArgument, "Refusing this GitHub {$label}: it must be one non-empty path segment, not \".\" or \"..\", with no slash, backslash, whitespace or control character. Nothing was sent.");
+            }
+        }
+    }
+
+    /**
+     * Refuse a revision or ref that is empty, holds whitespace or a control
+     * character, or has a `.` or `..` component. Git allows none of those in a
+     * ref name, and the last would change the API path. A ref with a slash
+     * (`feature/x`) is fine: it is sent as one encoded segment.
+     */
+    private static function revision(string $value, string $label): void
+    {
+        $dotted = in_array('.', explode('/', $value), true) || in_array('..', explode('/', $value), true);
+        if ($value === '' || $dotted || preg_match('/[\x00-\x20\x7F]/', $value) === 1) {
+            throw new GitException(GitErrorCode::InvalidArgument, "Refusing this {$label}: a ref must be non-empty, with no whitespace, control character or \".\" or \"..\" component. Nothing was sent.");
+        }
     }
 
     private static function checkState(?string $status, ?string $conclusion): string

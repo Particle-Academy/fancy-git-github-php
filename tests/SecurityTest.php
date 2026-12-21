@@ -30,6 +30,80 @@ function secCaught(callable $call): GitException
     throw new RuntimeException('Expected a GitException, and none was thrown.');
 }
 
+// ---- owner, name and refs cannot move the request
+
+test('an owner or name that is not one plain segment is refused before anything is sent', function (string $field, string $value) {
+    $github = new FakeGitHub([FakeGitHub::json(secRepo())]);
+
+    $e = secCaught(fn () => $github->provider()->repository([...SEC_REF, $field => $value]));
+
+    expect($e->errorCode)->toBe(GitErrorCode::InvalidArgument)
+        ->and($github->count())->toBe(0);
+})->with([
+    'owner .' => ['owner', '.'],
+    'owner ..' => ['owner', '..'],
+    'name .' => ['name', '.'],
+    'name ..' => ['name', '..'],
+    'empty owner' => ['owner', ''],
+    'owner with a slash' => ['owner', 'acme/../x'],
+    'name with a newline' => ['name', "app\n"],
+]);
+
+test('a dot-segment owner is refused by every operation', function () {
+    $github = new FakeGitHub(array_fill(0, 20, FakeGitHub::json([])));
+    $provider = $github->provider();
+    $ref = [...SEC_REF, 'owner' => '..'];
+
+    foreach ([
+        fn () => $provider->listReviews($ref),
+        fn () => $provider->getReview($ref, 1),
+        fn () => $provider->createReview($ref, ['title' => 'T', 'sourceBranch' => 'f', 'targetBranch' => 'main']),
+        fn () => $provider->compare($ref, 'main', 'f'),
+        fn () => $provider->checks($ref, 'main'),
+        fn () => $provider->listIssues($ref),
+        fn () => $provider->getIssue($ref, 1),
+        fn () => $provider->createIssue($ref, ['title' => 'T']),
+        fn () => $provider->updateIssue($ref, 1, ['title' => 'T']),
+        fn () => $provider->commentOnIssue($ref, 1, 'x'),
+    ] as $call) {
+        expect(secCaught($call)->errorCode)->toBe(GitErrorCode::InvalidArgument);
+    }
+    expect($github->count())->toBe(0);
+});
+
+test('a dot-segment revision or ref is refused', function (string $value) {
+    $github = new FakeGitHub(array_fill(0, 6, FakeGitHub::json([])));
+    $provider = $github->provider();
+
+    foreach ([
+        fn () => $provider->checks(SEC_REF, $value),
+        fn () => $provider->compare(SEC_REF, $value, 'main'),
+        fn () => $provider->compare(SEC_REF, 'main', $value),
+    ] as $call) {
+        expect(secCaught($call)->errorCode)->toBe(GitErrorCode::InvalidArgument);
+    }
+    expect($github->count())->toBe(0);
+})->with(['.', '..', '', '../../user', "main\r\n"]);
+
+test('a ref with a slash is still sent, as one encoded segment', function () {
+    $github = new FakeGitHub([FakeGitHub::json(['check_runs' => []]), FakeGitHub::json(['statuses' => []])]);
+
+    $github->provider()->checks(SEC_REF, 'feature/x');
+
+    expect((string) $github->requests[0]->getUri())->toBe('https://api.github.com/repos/acme/app/commits/feature%2Fx/check-runs');
+});
+
+test('the transport refuses a request whose decoded path has a dot segment', function (string $path) {
+    $github = new FakeGitHub([FakeGitHub::json(secRepo())]);
+    $client = new Github\Client(new Github\HttpClient\Builder($github));
+    new FancyGit\GitHub\GitHubProvider($client);
+
+    $e = secCaught(fn () => $client->getHttpClient()->get($path));
+
+    expect($e->errorCode)->toBe(GitErrorCode::InvalidArgument)
+        ->and($github->count())->toBe(0);
+})->with(['/repos/acme/../user', '/repos/acme/%2e%2e/user', '/repos/acme/%2E/app', '/repos/acme/app%2F..%2F..%2Fuser']);
+
 // ---- the Link header and Retry-After parsers are total
 
 test('a Link header that ends at rel= is parsed without an error', function (string $header) {

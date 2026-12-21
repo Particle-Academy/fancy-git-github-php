@@ -62,6 +62,7 @@ final class GitHubTransport implements Plugin
     {
         $method = strtoupper($request->getMethod());
         $url = (string) $request->getUri();
+        self::refuseDotSegments($request);
         $idempotent = in_array($method, self::IDEMPOTENT, true);
         $serverRetries = 0;
         $rateLimitRetried = false;
@@ -173,6 +174,21 @@ final class GitHubTransport implements Plugin
         }
 
         return null;
+    }
+
+    /**
+     * Refuse a path with a `.` or `..` segment, checked on the DECODED path so
+     * `%2e%2e` and `..%2F..` are caught too. Such a segment moves the request
+     * to another endpoint with the same credential, and `rawurlencode('..')`
+     * is still `..`. The same rule as the GitLab adapter's `isApiPath`.
+     */
+    private static function refuseDotSegments(RequestInterface $request): void
+    {
+        foreach (explode('/', rawurldecode($request->getUri()->getPath())) as $segment) {
+            if ($segment === '.' || $segment === '..') {
+                throw new GitException(GitErrorCode::InvalidArgument, 'Refusing a GitHub API path with a "." or ".." segment: it would change which endpoint the request reaches. Nothing was sent.');
+            }
+        }
     }
 
     private static function refuseOversizedLink(ResponseInterface $response): void

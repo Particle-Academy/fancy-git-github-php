@@ -21,6 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait is held to between 0 and `MAX_RETRY_AFTER` (60) seconds.
 
   **What you must do:** upgrade. Nothing in your code changes.
+- **An owner, repository name or ref can no longer change which API endpoint a
+  request reaches.** `rawurlencode('..')` is still `..`, so an owner, name or
+  revision of `.` or `..` moved the request to another path, with the token
+  attached. Every operation now refuses, with `invalid_argument` and before
+  anything is sent, an owner or name that is empty, `.`, `..`, or holds a
+  slash, backslash, whitespace or control character, and a ref (`base`, `head`,
+  `revision`) that is empty, holds whitespace or a control character, or has a
+  `.` or `..` component. As a second line, the transport refuses any request
+  whose decoded path has a dot segment, as the GitLab adapter does.
+
+  **What you must do:** upgrade. A real GitHub owner, repository or ref never
+  takes any of these shapes, so valid calls are unaffected; if you pass input
+  from users, catch `invalid_argument` as you would a 404.
 
 ## [0.4.0] — 2026-11-19
 
