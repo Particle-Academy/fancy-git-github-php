@@ -52,10 +52,10 @@ final class FakeGitHub implements ClientInterface
         return $next;
     }
 
-    public function provider(?string $baseUrl = null): GitHubProvider
+    public function provider(?string $baseUrl = null, string $token = 'tkn'): GitHubProvider
     {
         $client = new Client(new Builder($this), null, $baseUrl);
-        $client->authenticate('tkn', null, Client::AUTH_ACCESS_TOKEN);
+        $client->authenticate($token, null, Client::AUTH_ACCESS_TOKEN);
 
         return new GitHubProvider($client, $baseUrl ?? 'https://api.github.com', new GitHubTransport(sleep: function (int $ms): void {
             $this->slept[] = $ms;

@@ -96,7 +96,7 @@ final class GitHubTransport implements Plugin
             if ($wait !== false) {
                 if (! $rateLimitRetried && $wait !== null && $wait <= self::MAX_RETRY_AFTER) {
                     $rateLimitRetried = true;
-                    ($this->sleep)($wait * 1000);
+                    ($this->sleep)(self::clampSeconds($wait) * 1000);
 
                     continue;
                 }
@@ -106,7 +106,7 @@ final class GitHubTransport implements Plugin
 
             if ($idempotent && in_array($status, self::RETRYABLE_STATUS, true) && $serverRetries < self::RETRIES) {
                 $hinted = self::intHeader($response, 'Retry-After');
-                ($this->sleep)($hinted !== null ? $hinted * 1000 : self::backoff($serverRetries));
+                ($this->sleep)($hinted !== null ? self::clampSeconds($hinted) * 1000 : self::backoff($serverRetries));
                 $serverRetries++;
 
                 continue;
@@ -159,7 +159,9 @@ final class GitHubTransport implements Plugin
                     continue;
                 }
                 $value = trim(substr($param, $eq + 1));
-                $end = strpos($value, '"', 1);
+                // `rel=` with nothing after it leaves an empty value, and strpos()
+                // throws a ValueError on an offset past the end of the string.
+                $end = strlen($value) > 1 ? strpos($value, '"', 1) : false;
                 if (! str_starts_with($value, '"') || $end === false || $end <= 1) {
                     break;
                 }
@@ -227,6 +229,16 @@ final class GitHubTransport implements Plugin
         $value = trim($response->getHeaderLine($name));
 
         return $value !== '' && is_numeric($value) ? (int) $value : null;
+    }
+
+    /**
+     * A server-supplied wait, held to 0..MAX_RETRY_AFTER seconds. A negative
+     * one made usleep() throw a ValueError, and a huge one overflowed to a
+     * float that the int-typed sleep refused, or stalled a 5xx retry for hours.
+     */
+    private static function clampSeconds(int $seconds): int
+    {
+        return max(0, min($seconds, self::MAX_RETRY_AFTER));
     }
 
     private static function backoff(int $attempt): int

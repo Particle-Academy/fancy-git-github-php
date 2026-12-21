@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A malformed `Link` or `Retry-After` header from the server can no longer
+  crash a call or stall it.** A `Link` header whose `rel=` had no value made
+  `GitHubTransport::nextLink()` throw an uncaught `ValueError` instead of a
+  `GitException`. A negative `Retry-After` reached `usleep()`, which also throws
+  a `ValueError`; a very large one overflowed, or held a 5xx retry for as long
+  as the server asked. Both parsers are now total, and every server-supplied
+  wait is held to between 0 and `MAX_RETRY_AFTER` (60) seconds.
+
+  **What you must do:** upgrade. Nothing in your code changes.
+
 ## [0.4.0] — 2026-11-19
 
 ### Changed
