@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-24
+
+### Security
+
+- **Guzzle's minimum is now 7.19.1.** Older Guzzle releases have published
+  advisories; the most serious (high,
+  [GHSA-jxpx-53gf-mvvw](https://github.com/guzzle/guzzle/security/advisories/GHSA-jxpx-53gf-mvvw))
+  lets a request's `Proxy` header set the outgoing HTTP proxy on CLI application
+  servers. This package only named 7.15.1 as its minimum, so an app could stay on an
+  affected version. Upgrade: `composer update particle-academy/fancy-git-github -W`. Nothing else changes.
+
 ## [0.4.2] - 2026-12-23
 
 ### Fixed
