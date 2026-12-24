@@ -11,7 +11,7 @@ composer require particle-academy/fancy-git-github
 ```
 
 - Requires PHP `^8.4`, `particle-academy/fancy-git` (`>=0.2 <2.0`),
-  `knplabs/github-api` `^3.16` and `guzzlehttp/guzzle` `^7.15.1`; Composer pulls
+  `knplabs/github-api` `^3.16` and `guzzlehttp/guzzle` `^7.19.1`; Composer pulls
   them in.
 - `knplabs/github-api` finds its HTTP client through `php-http/discovery`, a
   Composer plugin. Allow it (`config.allow-plugins."php-http/discovery": true`)
