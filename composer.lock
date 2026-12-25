@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "fd254367a86276a3736a1e238a2b8f97",
+    "content-hash": "1a6b3a17aac6fa141474b54717fcd41c",
     "packages": [
         {
             "name": "clue/stream-filter",
@@ -408,16 +408,16 @@
         },
         {
             "name": "knplabs/github-api",
-            "version": "v3.16.0",
+            "version": "v3.17.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/KnpLabs/php-github-api.git",
-                "reference": "25d7bafd6b0dd088d4850aef7fcc74dc4fba8b28"
+                "reference": "41d28001737495f4431325cede927d89d6d25ede"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/KnpLabs/php-github-api/zipball/25d7bafd6b0dd088d4850aef7fcc74dc4fba8b28",
-                "reference": "25d7bafd6b0dd088d4850aef7fcc74dc4fba8b28",
+                "url": "https://api.github.com/repos/KnpLabs/php-github-api/zipball/41d28001737495f4431325cede927d89d6d25ede",
+                "reference": "41d28001737495f4431325cede927d89d6d25ede",
                 "shasum": ""
             },
             "require": {
@@ -451,7 +451,7 @@
             "extra": {
                 "branch-alias": {
                     "dev-2.x": "2.20.x-dev",
-                    "dev-master": "3.15-dev"
+                    "dev-master": "3.16-dev"
                 }
             },
             "autoload": {
@@ -484,7 +484,7 @@
             ],
             "support": {
                 "issues": "https://github.com/KnpLabs/php-github-api/issues",
-                "source": "https://github.com/KnpLabs/php-github-api/tree/v3.16.0"
+                "source": "https://github.com/KnpLabs/php-github-api/tree/v3.17.0"
             },
             "funding": [
                 {
@@ -492,7 +492,8 @@
                     "type": "github"
                 }
             ],
-            "time": "2024-11-07T19:35:30+00:00"
+            "time": "2026-12-25T15:31:43+00:00",
+            "published-time": "2026-12-25T15:31:50+00:00"
         },
         {
             "name": "particle-academy/fancy-git",

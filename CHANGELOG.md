@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-25
+
+### Security
+
+- **knplabs/github-api's minimum is now 3.17.0.** Earlier releases can send the
+  token to a host other than the GitHub API
+  ([GHSA-jc37-9g3x-w3p6](https://github.com/KnpLabs/php-github-api/security/advisories/GHSA-jc37-9g3x-w3p6))
+  and can be moved to another endpoint by an unencoded path argument
+  ([GHSA-mv4f-4h5g-62q7](https://github.com/KnpLabs/php-github-api/security/advisories/GHSA-mv4f-4h5g-62q7)).
+  This adapter already refused redirects to another origin and `.` or `..` path
+  segments. An app that also calls the library directly was exposed. Upgrade:
+  `composer update particle-academy/fancy-git-github -W`. Nothing else changes.
+
 ## [0.4.3] - 2026-12-24
 
 ### Security
