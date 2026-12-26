@@ -13,7 +13,25 @@ use Github\HttpClient\Message\ResponseMediator;
 
 final class GitHubProvider implements GitProvider, IssueProvider
 {
+    private const DEFAULT_BASE_URL = 'https://api.github.com';
+
+    /** GitHub's documented `per_page`: 30 by default, 100 at most. */
+    private const DEFAULT_PAGE_LENGTH = 30;
+
+    private const MIN_PAGE_LENGTH = 1;
+
+    private const MAX_PAGE_LENGTH = 100;
+
+    private readonly string $baseUrl;
+
     /**
+     * @param  Client  $client  your own knplabs client. Its base URL is set
+     *                          inside knplabs, where this constructor cannot
+     *                          read it; `$baseUrl` does not change it. A plain
+     *                          http one is refused by the transport, at the
+     *                          first request and before it is sent
+     * @param  string  $baseUrl  the same base URL the client was given, https
+     *                           only; `identify()` matches remotes against it
      * @param  GitHubTransport|null  $transport  the adapter's request rules
      *                                           (error codes, retries, the Link
      *                                           cap); installed innermost on the
@@ -22,9 +40,11 @@ final class GitHubProvider implements GitProvider, IssueProvider
      */
     public function __construct(
         private readonly Client $client,
-        private readonly string $baseUrl = 'https://api.github.com',
+        #[\SensitiveParameter] string $baseUrl = self::DEFAULT_BASE_URL,
         ?GitHubTransport $transport = null,
     ) {
+        $this->baseUrl = self::normalizeBaseUrl($baseUrl);
+
         // knplabs keeps its plugin builder private, so it is read in knplabs'
         // own class scope. A test double of Client has none, and is left alone.
         $builder = \Closure::bind(static fn (Client $c): mixed => $c->httpClientBuilder, null, Client::class)($client);
@@ -39,8 +59,9 @@ final class GitHubProvider implements GitProvider, IssueProvider
      *                           host — bare (`https://ghe.example.com`) or as an
      *                           Octokit-style base URL (`…/api/v3`). knplabs adds
      *                           the `/api/v3` path itself and keeps only the host.
+     *                           It must be https.
      */
-    public static function withToken(#[\SensitiveParameter] string $token, string $baseUrl = 'https://api.github.com'): self
+    public static function withToken(#[\SensitiveParameter] string $token, #[\SensitiveParameter] string $baseUrl = self::DEFAULT_BASE_URL): self
     {
         // Visible ASCII only, checked here because the PSR-7 header check that
         // would otherwise catch a stray newline quotes the whole header value,
@@ -49,15 +70,69 @@ final class GitHubProvider implements GitProvider, IssueProvider
         if (preg_match('/^[\x21-\x7E]+\z/', $token) !== 1) {
             throw new GitException(GitErrorCode::InvalidArgument, 'The GitHub token is blank or contains whitespace or control characters, which no GitHub token does. Nothing was sent.');
         }
-        $baseUrl = rtrim($baseUrl, '/');
+        $baseUrl = self::normalizeBaseUrl($baseUrl);
 
         // The Enterprise URL goes in through the constructor. knplabs'
         // setEnterpriseUrl() is private, and calling it from here fell into
         // Client::__call(), which threw for every Enterprise host.
-        $client = new Client(null, null, $baseUrl === 'https://api.github.com' ? null : $baseUrl);
+        $client = new Client(null, null, $baseUrl === self::DEFAULT_BASE_URL ? null : $baseUrl);
         $client->authenticate($token, null, Client::AUTH_ACCESS_TOKEN);
 
         return new self($client, $baseUrl);
+    }
+
+    /**
+     * Validate a base URL and return its canonical form: https, a lower-case
+     * host, an optional port and path, and no trailing slash.
+     *
+     * @throws GitException invalid_argument. The URL is deliberately NOT echoed,
+     *                      because a rejected URL may be one carrying a password
+     */
+    public static function normalizeBaseUrl(#[\SensitiveParameter] string $url): string
+    {
+        // Control characters, whitespace and backslashes first: parsers disagree
+        // about all three, and a URL two parsers read differently is how a
+        // request reaches a host other than the one that was checked.
+        if ($url === '' || preg_match('/[\x00-\x20\x7F\\\\]/', $url) === 1) {
+            throw self::invalid('The GitHub base URL is empty or contains whitespace, control characters or a backslash.');
+        }
+
+        $separator = strpos($url, '://');
+        if ($separator === false || $separator === 0) {
+            throw self::invalid('The GitHub base URL must be an absolute https URL, such as https://github.example.com.');
+        }
+        if (strtolower(substr($url, 0, $separator)) !== 'https') {
+            throw self::invalid('The GitHub base URL must use https. Over plain http the access token is readable by anything on the network path.');
+        }
+        if (strpbrk($url, '?#') !== false) {
+            throw self::invalid('The GitHub base URL must not contain a query string or fragment.');
+        }
+
+        [$authority, $path] = explode('/', substr($url, $separator + 3), 2) + [1 => ''];
+        if (str_contains($authority, '@')) {
+            throw self::invalid('The GitHub base URL must not contain credentials. Pass the token as the token argument.');
+        }
+
+        $authority = strtolower($authority);
+        if (preg_match('/^(\[[^\]]*\]|[^:]*)(?::([0-9]{1,5}))?\z/', $authority, $match) !== 1
+            || (isset($match[2]) && ((int) $match[2] < 1 || (int) $match[2] > 65535))) {
+            throw self::invalid('The GitHub base URL does not have a valid host name and port.');
+        }
+        $isHostname = preg_match('/^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*\z/', $match[1]) === 1;
+        $isIpv6 = str_starts_with($match[1], '[') && filter_var(substr($match[1], 1, -1), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        if (! $isHostname && ! $isIpv6) {
+            throw self::invalid('The GitHub base URL does not have a valid host name and port.');
+        }
+
+        // Plain segments only: no percent-encoding, no empty or dot segments.
+        $path = rtrim($path, '/');
+        foreach ($path === '' ? [] : explode('/', $path) as $segment) {
+            if (preg_match('/^[A-Za-z0-9._~-]+\z/', $segment) !== 1 || trim($segment, '.') === '') {
+                throw self::invalid('The GitHub base URL path may only be made of plain segments, such as /api/v3.');
+            }
+        }
+
+        return 'https://'.$authority.($path === '' ? '' : '/'.$path);
     }
 
     public function kind(): string
@@ -70,7 +145,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
         if (! preg_match('#^(?:https?://|ssh://git@|git@)([^/:]+)[:/]([^/]+)/([^/]+?)(?:\.git)?$#', $remote['fetchUrl'], $match)) {
             return null;
         }
-        $expected = $this->baseUrl === 'https://api.github.com' ? 'github.com' : parse_url($this->baseUrl, PHP_URL_HOST);
+        $expected = $this->baseUrl === self::DEFAULT_BASE_URL ? 'github.com' : parse_url($this->baseUrl, PHP_URL_HOST);
         if ($match[1] !== $expected) {
             return null;
         }
@@ -79,7 +154,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             'provider' => 'github',
             'owner' => $match[2],
             'name' => $match[3],
-            'baseUrl' => $this->baseUrl === 'https://api.github.com' ? null : $this->baseUrl,
+            'baseUrl' => $this->baseUrl === self::DEFAULT_BASE_URL ? null : $this->baseUrl,
         ]);
     }
 
@@ -109,7 +184,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             default => 'all',
         };
         $page = (int) ($query['cursor'] ?? 1);
-        $perPage = (int) ($query['limit'] ?? 30);
+        $perPage = self::pageLength($query['limit'] ?? null);
         $items = $this->client->api('pull_request')->all($ref['owner'], $ref['name'], ['state' => $state, 'page' => $page, 'per_page' => $perPage]);
 
         return ['items' => array_map($this->mapReview(...), $items)] + $this->nextCursor(count($items), $page, $perPage);
@@ -217,7 +292,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     {
         self::repo($ref);
         $page = (int) ($query['cursor'] ?? 1);
-        $perPage = (int) ($query['limit'] ?? 30);
+        $perPage = self::pageLength($query['limit'] ?? null);
         $params = [
             'state' => $query['state'] ?? 'open',
             'page' => $page,
@@ -359,6 +434,29 @@ final class GitHubProvider implements GitProvider, IssueProvider
             'targetBranch' => $item['base']['ref'],
             'author' => $item['user']['login'] ?? 'unknown',
         ];
+    }
+
+    /**
+     * The `per_page` for a list call, held to what GitHub serves.
+     * A whole number written as a string counts as a number, because a limit often
+     * comes from a query string; anything else that is not a number is the
+     * default.
+     */
+    private static function pageLength(mixed $limit): int
+    {
+        if (is_string($limit) && preg_match('/^-?[0-9]+\z/', $limit) === 1) {
+            $limit = (int) $limit;
+        }
+        if ((! is_int($limit) && ! is_float($limit)) || is_nan((float) $limit)) {
+            return self::DEFAULT_PAGE_LENGTH;
+        }
+
+        return (int) max(self::MIN_PAGE_LENGTH, min(self::MAX_PAGE_LENGTH, $limit));
+    }
+
+    private static function invalid(string $message): GitException
+    {
+        return new GitException(GitErrorCode::InvalidArgument, $message);
     }
 
     /**

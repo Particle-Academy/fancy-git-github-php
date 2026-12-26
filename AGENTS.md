@@ -40,6 +40,8 @@ $providers = (new ProviderRegistry)->register($github);
   base URL is `https://api.github.com` by default, or a GitHub Enterprise host,
   bare or as an Octokit-style `.../api/v3` URL. To bring your own
   `Github\Client`, use the constructor: `new GitHubProvider($client, $baseUrl)`.
+- `listReviews` and `listIssues` take a `limit` of 1 to 100 (default 30); a number
+  outside that is held to it. `listReviews` with no `state` lists every state.
 - `GitHubProvider` implements fancy-git's `GitProvider` (`kind()` is
   `'github'`): `identify`, `repository`, `listReviews`, `getReview`,
   `createReview`, `compare`, `checks`. It also implements `IssueProvider`:
@@ -47,6 +49,13 @@ $providers = (new ProviderRegistry)->register($github);
 
 ## Traps
 
+- **The base URL must be `https`**, with no credentials, query or fragment.
+  Anything else throws `invalid_argument`, and the message does not repeat the URL.
+- **An injected `Github\Client` keeps its own base URL.** The constructor cannot
+  read it, and `$baseUrl` does not change it: give both the same one. If the
+  client's is plain `http`, the first request throws `invalid_argument` before it is
+  sent. An HTTP plugin you add to that client after building the provider runs
+  later than this check.
 - **`listIssues` returns one page and no cursor.** It asks GitHub for up to
   `limit` items (default 30) and drops the pull requests GitHub mixes into its
   issues endpoint, so the result can be shorter than `limit`.

@@ -22,6 +22,9 @@ use Psr\Http\Message\UriInterface;
  * knplabs' own exception thrower does). The same rules, in the same words, as
  * `GitHubClient.request` in the TypeScript twin:
  *
+ * - **Only https is sent.** A request to any other scheme is refused before it
+ *   leaves, because it carries the token. This is the only check that reaches a
+ *   base URL set inside a `Github\Client` the app built itself.
  * - **Errors carry the fancy-git code.** Every HTTP failure becomes a
  *   `GitException`: 401/403 `auth`, 404 `not_found`, 400/422
  *   `invalid_argument`, 405 `unsupported`, 409 `conflict`, any rate limit
@@ -70,6 +73,7 @@ final class GitHubTransport implements Plugin
     {
         $method = strtoupper($request->getMethod());
         $url = (string) $request->getUri();
+        self::refusePlainHttp($request);
         self::refuseDotSegments($request);
         $secret = self::credential($request);
         $idempotent = in_array($method, self::IDEMPOTENT, true);
@@ -228,6 +232,14 @@ final class GitHubTransport implements Plugin
         };
 
         return $scheme.'://'.strtolower($uri->getHost()).':'.$port;
+    }
+
+    /** Refuse any scheme but https. The URL is not echoed: it may carry a password. */
+    private static function refusePlainHttp(RequestInterface $request): void
+    {
+        if (strtolower($request->getUri()->getScheme()) !== 'https') {
+            throw new GitException(GitErrorCode::InvalidArgument, 'The GitHub client must use an https base URL. Over plain http the access token is readable by anything on the network path. Nothing was sent.');
+        }
     }
 
     /**

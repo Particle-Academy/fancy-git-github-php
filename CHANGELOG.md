@@ -10,6 +10,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A base URL must use https.** The constructor and `withToken()` accepted a
+  plain `http` base URL and sent the access token over it unencrypted, readable by
+  anything on the network path. It is now refused with `invalid_argument` before
+  anything is sent, as the GitLab adapter already does. So is a base URL that is
+  empty or relative, has credentials, a query, a fragment, whitespace, a control
+  character or a backslash, or whose path is not made of plain segments. The
+  message never repeats the URL, which may hold a password.
+- **Your own `Github\Client` is covered too.** The base URL of a client you inject is
+  set inside knplabs, where the constructor cannot read it. The adapter's transport
+  now refuses its first plain `http` request before it is sent.
+
+  **What you must do:** upgrade. If you pass an `http` base URL, change it to
+  `https` and replace the token, because it has been sent in the clear. If your base
+  URL carries a user name or password, take it out. `https://host` and
+  `https://host/api/v3` both still work for GitHub Enterprise.
+
+### Fixed
+
+- **`limit` is held to GitHub's 1 to 100 in `listReviews` and `listIssues`.** It was
+  sent as given. GitHub serves at most 100, so a larger `limit` also made a full
+  page look like the last one when there was no `Link` header. A `limit` that is
+  not a number is the default, 30.
+
+  **What you must do:** nothing. To read more than 100, follow `nextCursor`.
+
 ## [0.4.4] - 2026-12-25
 
 ### Security
