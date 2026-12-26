@@ -1,6 +1,6 @@
 name: Third-party allowlist
 
-# This repo has no other CI, so this is its only dependency gate.
+# The dependency gate. The tests run in ci.yml.
 #
 # Composer note: Packagist syncs from a pushed tag by webhook, without waiting
 # for Actions. On a tag this workflow is therefore a DETECTOR, not a gate -- it
