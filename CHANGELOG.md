@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The token factory passes a valid Enterprise address through the SDK's public
   constructor. No configuration change is needed for an HTTPS address.
+- Removed the unused, unmaintained standalone HTTP factory dependency. The
+  existing Guzzle PSR-7 dependency already supplies the SDK's PSR-17 factories.
 
 ## [0.2.0] - 2026-07-31
 
