@@ -179,8 +179,11 @@ test('a ref with a slash is still sent, as one encoded segment', function () {
 
 test('the transport refuses a request whose decoded path has a dot segment', function (string $path) {
     $github = new FakeGitHub([FakeGitHub::json(secRepo())]);
-    $client = new Github\Client(new Github\HttpClient\Builder($github));
-    new FancyGit\GitHub\GitHubProvider($client);
+    $builder = new Github\HttpClient\Builder($github);
+    $client = new Github\Client($builder);
+    // This is a transport unit test. Provider construction no longer installs
+    // its rules on an app's shared SDK client.
+    $builder->addPlugin(new GitHubTransport);
 
     $e = secCaught(fn () => $client->getHttpClient()->get($path));
 
