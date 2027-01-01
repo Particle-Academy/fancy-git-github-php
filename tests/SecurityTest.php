@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 use FancyGit\Error\GitErrorCode;
 use FancyGit\Error\GitException;
+use FancyGit\GitHub\GitHubProvider;
 use FancyGit\GitHub\GitHubTransport;
 use FancyGit\GitHub\Tests\Support\FakeGitHub;
+use Github\Client;
+use Github\HttpClient\Builder;
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use Http\Client\Exception\NetworkException;
 
 /*
 | What a hostile server, remote or caller gets out of the adapter. The cases
@@ -59,7 +65,7 @@ test('an error body that echoes the token is scrubbed', function (int $status, a
 ]);
 
 test('a network failure that names the token is scrubbed', function () {
-    $failure = new Http\Client\Exception\NetworkException('proxy refused '.SEC_TOKEN, new GuzzleHttp\Psr7\Request('POST', 'https://api.github.com/x'));
+    $failure = new NetworkException('proxy refused '.SEC_TOKEN, new Request('POST', 'https://api.github.com/x'));
     $github = new FakeGitHub([$failure]);
 
     $e = secCaught(fn () => $github->provider(token: SEC_TOKEN)->createIssue(SEC_REF, ['title' => 'T']));
@@ -69,7 +75,7 @@ test('a network failure that names the token is scrubbed', function () {
 });
 
 test('a malformed token is refused by withToken without echoing it', function (string $token) {
-    $e = secCaught(fn () => FancyGit\GitHub\GitHubProvider::withToken($token)->repository(SEC_REF));
+    $e = secCaught(fn () => GitHubProvider::withToken($token)->repository(SEC_REF));
 
     expect($e->errorCode)->toBe(GitErrorCode::InvalidArgument)
         ->and(secEveryText($e))->not->toContain(trim($token));
@@ -83,7 +89,7 @@ test('a malformed token is refused by withToken without echoing it', function (s
 // ---- the token never follows a redirect to another origin
 
 test('a redirect to another origin is never followed', function (int $status, string $location) {
-    $github = new FakeGitHub([new GuzzleHttp\Psr7\Response($status, ['Location' => $location]), FakeGitHub::json(secRepo())]);
+    $github = new FakeGitHub([new Response($status, ['Location' => $location]), FakeGitHub::json(secRepo())]);
 
     $e = secCaught(fn () => $github->provider()->repository(SEC_REF));
 
@@ -98,7 +104,7 @@ test('a redirect to another origin is never followed', function (int $status, st
 ]);
 
 test('a renamed repository redirect on the same origin is followed, with the token', function () {
-    $github = new FakeGitHub([new GuzzleHttp\Psr7\Response(301, ['Location' => '/repositories/42']), FakeGitHub::json(secRepo())]);
+    $github = new FakeGitHub([new Response(301, ['Location' => '/repositories/42']), FakeGitHub::json(secRepo())]);
 
     expect($github->provider()->repository(SEC_REF)['id'])->toBe('42')
         ->and($github->count())->toBe(2)
@@ -107,7 +113,7 @@ test('a renamed repository redirect on the same origin is followed, with the tok
 });
 
 test('a write is never redirected, even on the same origin', function (int $status) {
-    $github = new FakeGitHub([new GuzzleHttp\Psr7\Response($status, ['Location' => '/x']), FakeGitHub::json(['id' => 1])]);
+    $github = new FakeGitHub([new Response($status, ['Location' => '/x']), FakeGitHub::json(['id' => 1])]);
 
     secCaught(fn () => $github->provider()->createIssue(SEC_REF, ['title' => 'T']));
 
@@ -179,8 +185,8 @@ test('a ref with a slash is still sent, as one encoded segment', function () {
 
 test('the transport refuses a request whose decoded path has a dot segment', function (string $path) {
     $github = new FakeGitHub([FakeGitHub::json(secRepo())]);
-    $builder = new Github\HttpClient\Builder($github);
-    $client = new Github\Client($builder);
+    $builder = new Builder($github);
+    $client = new Client($builder);
     // This is a transport unit test. Provider construction no longer installs
     // its rules on an app's shared SDK client.
     $builder->addPlugin(new GitHubTransport);
