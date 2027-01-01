@@ -26,13 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the fixed HTTP client-common/message releases. **Consumer action:** update
   this adapter and its dependencies, including `particle-academy/fancy-git`
   0.2.2 on its maintenance line or 0.5.0 and later. No new dependency or PHP floor.
+  The first main-line release with these security fixes is 0.5.0.
 
 ### Fixed
 
 - The token factory passes a valid Enterprise address through the SDK's public
   constructor. No configuration change is needed for an HTTPS address.
-- Removed the unused, unmaintained standalone HTTP factory dependency. The
-  existing Guzzle PSR-7 dependency already supplies the SDK's PSR-17 factories.
+- This package no longer installs `http-interop/http-factory-guzzle`. The
+  existing Guzzle PSR-7 dependency supplies the SDK's PSR-17 factories.
+  **Consumer action:** an app that uses the removed library directly must
+  require it itself.
 
 ## [0.2.0] - 2026-07-31
 
