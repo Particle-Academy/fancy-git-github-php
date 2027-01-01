@@ -6,7 +6,13 @@ namespace FancyGit\GitHub\Tests;
 
 use FancyGit\Error\GitException;
 use FancyGit\GitHub\GitHubProvider;
+use FancyGit\GitHub\GitHubRequestGuard;
 use Github\Client;
+use Github\Exception\ApiLimitExceedException;
+use Github\Exception\ErrorException;
+use Github\Exception\RuntimeException;
+use Github\Exception\TwoFactorAuthenticationRequiredException;
+use Github\Exception\ValidationFailedException;
 use Github\HttpClient\Builder;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
@@ -15,6 +21,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Http\Client\Promise\HttpFulfilledPromise;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -192,9 +199,91 @@ final class SecurityBoundariesTest extends TestCase
         $history = [];
         $provider = $this->provider($history, [new Response(401, ['Content-Type' => 'application/json'], json_encode(['message' => 'Denied '.self::TOKEN]))]);
         $error = $this->caught(static fn () => $provider->repository(self::REF));
+        self::assertSame(RuntimeException::class, $error::class);
         self::assertStringContainsString('Denied', $error->getMessage());
+        self::assertStringContainsString('[REDACTED]', $error->getMessage());
         self::assertStringNotContainsString(self::TOKEN, $error->getMessage());
         self::assertNull($error->getPrevious());
+    }
+
+    public static function ordinaryApiErrors(): array
+    {
+        return [
+            [429, ['X-RateLimit-Remaining' => '0', 'X-RateLimit-Limit' => '5000', 'X-RateLimit-Reset' => '1700000000'], ['message' => 'API rate limit exceeded'], ApiLimitExceedException::class, 0, 'You have reached GitHub hourly limit! Actual limit is: 5000'],
+            [401, ['X-GitHub-OTP' => 'required; app'], ['message' => 'OTP required'], TwoFactorAuthenticationRequiredException::class, 0, 'Two factor authentication is enabled on this account'],
+            [422, [], ['message' => 'Validation Failed', 'errors' => [['code' => 'missing_field', 'resource' => 'PullRequest', 'field' => 'title']]], ValidationFailedException::class, 422, 'Validation Failed: Field "title" is missing, for resource "PullRequest"'],
+            [404, [], ['message' => 'Not Found'], RuntimeException::class, 404, 'Not Found'],
+            [500, [], ['message' => 'Example server failed'], RuntimeException::class, 500, 'Example server failed'],
+        ];
+    }
+
+    #[DataProvider('ordinaryApiErrors')]
+    public function test_ordinary_api_errors_keep_the_sdk_class_code_and_message(int $status, array $headers, array $body, string $class, int $code, string $message): void
+    {
+        $response = new Response($status, ['Content-Type' => 'application/json', ...$headers], json_encode($body, JSON_THROW_ON_ERROR));
+        $sdk = new Client(new Builder(new GuzzleClient(['handler' => HandlerStack::create(new MockHandler([$response]))])));
+        $sdk->authenticate(self::TOKEN, null, Client::AUTH_ACCESS_TOKEN);
+        $old = $this->caught(static fn () => $sdk->api('repo')->show('team', 'app'));
+        $history = [];
+        $provider = $this->provider($history, [$response]);
+        $error = $this->caught(static fn () => $provider->repository(self::REF));
+        foreach ([$old, $error] as $actual) {
+            self::assertSame($class, $actual::class);
+            self::assertSame($code, $actual->getCode());
+            self::assertSame($message, $actual->getMessage());
+        }
+        if ($status === 429) {
+            self::assertSame(1700000000, $error->getResetTime());
+            self::assertSame(5000, $error->getLimit());
+        }
+    }
+
+    public function test_an_error_header_is_cleaned_before_the_sdk_uses_it(): void
+    {
+        $history = [];
+        $provider = $this->provider($history, [new Response(401, ['Content-Type' => 'application/json', 'X-GitHub-OTP' => 'required; '.self::TOKEN], '{"message":"OTP required"}')]);
+        $error = $this->caught(static fn () => $provider->repository(self::REF));
+        self::assertSame(TwoFactorAuthenticationRequiredException::class, $error::class);
+        self::assertStringNotContainsString(self::TOKEN, $error->getMessage());
+        self::assertSame(' [REDACTED]', $error->getType());
+    }
+
+    public function test_an_error_reason_is_cleaned_before_the_sdk_uses_it(): void
+    {
+        $history = [];
+        $response = new Response(400, ['Content-Type' => 'application/json'], '{"message":"Bad input"}', '1.1', self::TOKEN);
+        $provider = $this->provider($history, [$response]);
+        $error = $this->caught(static fn () => $provider->repository(self::REF));
+        self::assertSame(ErrorException::class, $error::class);
+        self::assertSame('Bad input ([REDACTED])', $error->getMessage());
+    }
+
+    public function test_a_token_inside_a_validation_error_list_is_cleaned(): void
+    {
+        $history = [];
+        $provider = $this->provider($history, [new Response(422, ['Content-Type' => 'application/json'], json_encode(['message' => 'Validation Failed', 'errors' => ['Denied '.self::TOKEN]], JSON_THROW_ON_ERROR))]);
+        $error = $this->caught(static fn () => $provider->repository(self::REF));
+        self::assertSame(ValidationFailedException::class, $error::class);
+        self::assertSame('Validation Failed: Denied [REDACTED]', $error->getMessage());
+    }
+
+    public function test_json_escaping_cannot_hide_an_echoed_credential(): void
+    {
+        $history = [];
+        $token = 'Example/OpaqueToken-47';
+        $provider = $this->provider($history, [new Response(401, ['Content-Type' => 'application/json'], json_encode(['message' => 'Denied '.$token], JSON_THROW_ON_ERROR))], token: $token);
+        $error = $this->caught(static fn () => $provider->repository(self::REF));
+        self::assertSame(RuntimeException::class, $error::class);
+        self::assertSame('Denied [REDACTED]', $error->getMessage());
+    }
+
+    public function test_an_ordinary_error_response_is_passed_on_untouched(): void
+    {
+        $response = new Response(422, ['Content-Type' => 'application/json', 'X-Example' => 'unchanged'], "{\n  \"message\": \"Validation Failed\", \"errors\": [], \"extra\": {}\n}");
+        $request = new Request('GET', 'https://api.github.com/repos/team/app', ['Authorization' => 'token '.self::TOKEN]);
+        $guard = new GitHubRequestGuard;
+        $actual = $guard->handleRequest($request, static fn () => new HttpFulfilledPromise($response), static fn () => null)->wait();
+        self::assertSame($response, $actual);
     }
 
     public function test_https_repository_output_is_unchanged(): void

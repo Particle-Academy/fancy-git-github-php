@@ -15,8 +15,10 @@ redirect method/body behavior. The adapter refuses a different scheme, host or
 effective port, and follows at most five redirects. A custom PSR-18 HTTP client
 must not follow redirects internally; it must return each response to the SDK.
 
-Repository names and refs cannot change the API endpoint. SDK connection errors
+Repository names and refs cannot change the API endpoint. Connection errors
 keep a scrubbed diagnostic reason without a credential-bearing exception chain.
+API responses keep the SDK's rate-limit, OTP, validation and other exception
+types; any credential echoed in an error response is replaced first.
 Redirect refusals identify the cause without naming an address or request body.
 Non-client exceptions from app code keep their type and instance.
 

@@ -9,6 +9,7 @@ use FancyGit\Error\GitException;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriComparator;
 use GuzzleHttp\Psr7\UriResolver;
+use GuzzleHttp\Psr7\Utils;
 use Http\Client\Common\Plugin;
 use Http\Client\Promise\HttpFulfilledPromise;
 use Http\Promise\Promise;
@@ -65,21 +66,61 @@ final class GitHubRequestGuard implements Plugin
             $this->redirects = 0;
         }
         if ($status >= 400) {
-            $content = json_decode((string) $response->getBody(), true);
-            $message = is_array($content) && is_string($content['message'] ?? null) ? $content['message'] : ($response->getReasonPhrase() ?: 'Request failed');
-            $message = substr((string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $scrub($message)), 0, 500);
-            $code = match ($status) {
-                401, 403 => GitErrorCode::Auth,
-                404 => GitErrorCode::NotFound,
-                400, 422 => GitErrorCode::InvalidArgument,
-                405 => GitErrorCode::Unsupported,
-                409 => GitErrorCode::Conflict,
-                429 => GitErrorCode::RateLimited,
-                default => GitErrorCode::Unknown,
-            };
-            throw new GitException($code, 'GitHub answered '.$request->getMethod().' '.$request->getUri()->getPath().' with '.$status.': '.$message, $status);
+            // Let the SDK preserve its rate-limit, OTP and validation types.
+            // Only a response that actually contains the credential changes.
+            $reason = $response->getReasonPhrase();
+            if ($scrub($reason) !== $reason) {
+                $response = $response->withStatus($status, $scrub($reason));
+            }
+            foreach ($response->getHeaders() as $name => $values) {
+                $clean = array_map($scrub, $values);
+                if ($clean !== $values) {
+                    $response = $response->withHeader($name, $clean);
+                }
+            }
+            $body = (string) $response->getBody();
+            $content = json_decode($body);
+            if (json_last_error() === JSON_ERROR_NONE) {
+                $changed = false;
+                $content = self::scrubJson($content, $scrub, $changed);
+                $clean = $changed ? json_encode($content, JSON_THROW_ON_ERROR) : $body;
+            } else {
+                $clean = $scrub($body);
+            }
+            if ($clean !== $body) {
+                $response = $response->withBody(Utils::streamFor($clean));
+            }
         }
 
         return new HttpFulfilledPromise($response);
+    }
+
+    private static function scrubJson(mixed $value, \Closure $scrub, bool &$changed): mixed
+    {
+        if (is_string($value)) {
+            $clean = $scrub($value);
+            $changed = $changed || $clean !== $value;
+
+            return $clean;
+        }
+        if (is_array($value)) {
+            foreach ($value as $key => $item) {
+                $value[$key] = self::scrubJson($item, $scrub, $changed);
+            }
+
+            return $value;
+        }
+        if ($value instanceof \stdClass) {
+            $clean = new \stdClass;
+            foreach ($value as $key => $item) {
+                $name = $scrub((string) $key);
+                $changed = $changed || $name !== $key;
+                $clean->{$name} = self::scrubJson($item, $scrub, $changed);
+            }
+
+            return $clean;
+        }
+
+        return $value;
     }
 }
