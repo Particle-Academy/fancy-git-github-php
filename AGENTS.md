@@ -25,3 +25,7 @@ Non-client exceptions from app code keep their type and instance.
 Update `particle-academy/fancy-git` to 0.2.2 on its maintenance line, or 0.5.0 and
 later, alongside this adapter. The compatible core range and PHP minimum stay
 unchanged. Tests run with `composer test`.
+
+Provider request rules apply only to provider operations. A shared SDK client
+keeps the app's own redirect, retry and error behavior. Each operation uses the
+client's current authentication, Enterprise configuration, plugins and cache.

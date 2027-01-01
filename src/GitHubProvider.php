@@ -22,7 +22,6 @@ final class GitHubProvider implements GitProvider, IssueProvider
         #[\SensitiveParameter] string $baseUrl = self::DEFAULT_BASE_URL,
     ) {
         $this->baseUrl = self::normalizeBaseUrl($baseUrl);
-        $this->installGuard();
     }
 
     public static function withToken(#[\SensitiveParameter] string $token, #[\SensitiveParameter] string $baseUrl = self::DEFAULT_BASE_URL): self
@@ -84,6 +83,31 @@ final class GitHubProvider implements GitProvider, IssueProvider
         return 'https://'.$authority.($path === '' ? '' : '/'.$path);
     }
 
+    /**
+     * Use the app's current SDK configuration without installing our request
+     * rules on its client. A fresh builder snapshot preserves its plugins,
+     * cache, Enterprise address and later authentication changes. Adding our
+     * plugin rebuilds only the snapshot's HTTP chain. Nested app calls keep
+     * using the original chain, even while a provider operation is running.
+     */
+    private function guardedClient(): Client
+    {
+        $builder = \Closure::bind(static fn (Client $client): mixed => $client->httpClientBuilder, null, Client::class)($this->client);
+        if (! $builder instanceof Builder) {
+            // A test double without an HTTP builder does not send requests.
+            return $this->client;
+        }
+        $client = clone $this->client;
+        $builder = clone $builder;
+        $builder->removePlugin(GitHubRequestGuard::class);
+        $builder->addPlugin(new GitHubRequestGuard);
+        \Closure::bind(static function (Client $client, Builder $builder): void {
+            $client->httpClientBuilder = $builder;
+        }, null, Client::class)($client, $builder);
+
+        return $client;
+    }
+
     public function kind(): string
     {
         return 'github';
@@ -110,7 +134,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function repository(array $ref): array
     {
         $this->guardRef($ref);
-        $data = $this->client->api('repo')->show($ref['owner'], $ref['name']);
+        $data = $this->guardedClient()->api('repo')->show($ref['owner'], $ref['name']);
 
         return [
             'provider' => 'github',
@@ -128,7 +152,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     {
         $this->guardRef($ref);
         $state = in_array($query['state'] ?? null, ['open', 'closed'], true) ? $query['state'] : 'all';
-        $items = $this->client->api('pull_request')->all($ref['owner'], $ref['name'], ['state' => $state, 'per_page' => $query['limit'] ?? 30]);
+        $items = $this->guardedClient()->api('pull_request')->all($ref['owner'], $ref['name'], ['state' => $state, 'per_page' => $query['limit'] ?? 30]);
 
         return ['items' => array_map($this->mapReview(...), $items)];
     }
@@ -136,7 +160,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function getReview(array $ref, int $number): array
     {
         $this->guardRef($ref);
-        $data = $this->client->api('pull_request')->show($ref['owner'], $ref['name'], $number);
+        $data = $this->guardedClient()->api('pull_request')->show($ref['owner'], $ref['name'], $number);
 
         return $this->mapReview($data) + [
             'body' => $data['body'] ?? null,
@@ -149,7 +173,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function createReview(array $ref, array $input): array
     {
         $this->guardRef($ref);
-        $data = $this->client->api('pull_request')->create($ref['owner'], $ref['name'], [
+        $data = $this->guardedClient()->api('pull_request')->create($ref['owner'], $ref['name'], [
             'title' => $input['title'],
             'body' => $input['body'] ?? null,
             'head' => $input['sourceBranch'],
@@ -165,7 +189,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
         $this->guardRef($ref);
         self::revision($base);
         self::revision($head);
-        $data = $this->client->api('repo')->commits()->compare($ref['owner'], $ref['name'], $base, $head);
+        $data = $this->guardedClient()->api('repo')->commits()->compare($ref['owner'], $ref['name'], $base, $head);
 
         return [
             'aheadBy' => $data['ahead_by'],
@@ -187,7 +211,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     {
         $this->guardRef($ref);
         self::revision($revision);
-        $runs = $this->client->api('check')->runs()->allForReference($ref['owner'], $ref['name'], $revision);
+        $runs = $this->guardedClient()->api('check')->runs()->allForReference($ref['owner'], $ref['name'], $revision);
 
         return array_map(static fn (array $run): array => [
             'id' => (string) $run['id'],
@@ -221,7 +245,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             $params['assignee'] = $query['assignee'];
         }
 
-        $items = $this->client->api('issue')->all($ref['owner'], $ref['name'], $params);
+        $items = $this->guardedClient()->api('issue')->all($ref['owner'], $ref['name'], $params);
         $issues = array_values(array_filter($items, fn ($item) => ! isset($item['pull_request'])));
 
         return ['items' => array_map($this->mapIssue(...), $issues)];
@@ -230,7 +254,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function getIssue(array $ref, int $number): array
     {
         $this->guardRef($ref);
-        $data = $this->client->api('issue')->show($ref['owner'], $ref['name'], $number);
+        $data = $this->guardedClient()->api('issue')->show($ref['owner'], $ref['name'], $number);
 
         if (isset($data['pull_request'])) {
             throw new \RuntimeException(
@@ -255,7 +279,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             }
         }
 
-        return $this->mapIssue($this->client->api('issue')->create($ref['owner'], $ref['name'], $params));
+        return $this->mapIssue($this->guardedClient()->api('issue')->create($ref['owner'], $ref['name'], $params));
     }
 
     /**
@@ -275,13 +299,13 @@ final class GitHubProvider implements GitProvider, IssueProvider
             }
         }
 
-        return $this->mapIssue($this->client->api('issue')->update($ref['owner'], $ref['name'], $number, $params));
+        return $this->mapIssue($this->guardedClient()->api('issue')->update($ref['owner'], $ref['name'], $number, $params));
     }
 
     public function commentOnIssue(array $ref, int $number, string $body): array
     {
         $this->guardRef($ref);
-        $data = $this->client->api('issue')->comments()->create($ref['owner'], $ref['name'], $number, ['body' => $body]);
+        $data = $this->guardedClient()->api('issue')->comments()->create($ref['owner'], $ref['name'], $number, ['body' => $body]);
 
         return ['id' => (string) $data['id'], 'webUrl' => $data['html_url']];
     }
@@ -325,15 +349,6 @@ final class GitHubProvider implements GitProvider, IssueProvider
         ];
     }
 
-    private function installGuard(): void
-    {
-        $builder = \Closure::bind(static fn (Client $client): mixed => $client->httpClientBuilder, null, Client::class)($this->client);
-        if ($builder instanceof Builder) {
-            $builder->removePlugin(GitHubRequestGuard::class);
-            $builder->addPlugin(new GitHubRequestGuard);
-        }
-    }
-
     private function guardRef(array $ref): void
     {
         foreach (['owner', 'name'] as $field) {
@@ -342,7 +357,6 @@ final class GitHubProvider implements GitProvider, IssueProvider
                 throw self::invalid('The GitHub owner and name must each be one non-empty path segment. Nothing was sent.');
             }
         }
-        $this->installGuard();
     }
 
     private static function revision(string $value): void

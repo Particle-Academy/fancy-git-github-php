@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-01
+
+### Fixed
+
+- An app sharing its GitHub SDK client with the provider can download archives
+  and releases again. The provider's request rules now apply only to its own
+  operations. The app's redirects, SDK errors and retries stay unchanged, even
+  after a failed or nested provider call. Current authentication, Enterprise
+  configuration, plugins and cache are preserved. **Consumer action:** update;
+  no configuration change is needed.
+
 ## [0.2.1] - 2027-01-01
 
 ### Security
