@@ -59,3 +59,7 @@ $providers = (new ProviderRegistry)->register($github);
 - **`listIssues` returns one page and no cursor.** It asks GitHub for up to
   `limit` items (default 30) and drops the pull requests GitHub mixes into its
   issues endpoint, so the result can be shorter than `limit`.
+
+Provider request rules apply only to provider operations. A shared SDK client
+keeps the app's own redirect, retry and error behavior. Each operation uses the
+client's current authentication, Enterprise configuration, plugins and cache.

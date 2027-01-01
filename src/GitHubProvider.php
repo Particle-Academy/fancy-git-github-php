@@ -9,6 +9,7 @@ use FancyGit\Error\GitException;
 use FancyGit\Provider\GitProvider;
 use FancyGit\Provider\IssueProvider;
 use Github\Client;
+use Github\HttpClient\Builder;
 use Github\HttpClient\Message\ResponseMediator;
 
 final class GitHubProvider implements GitProvider, IssueProvider
@@ -24,6 +25,8 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     private readonly string $baseUrl;
 
+    private readonly GitHubTransport $transport;
+
     /**
      * @param  Client  $client  your own knplabs client. Its base URL is set
      *                          inside knplabs, where this constructor cannot
@@ -35,8 +38,8 @@ final class GitHubProvider implements GitProvider, IssueProvider
      * @param  GitHubTransport|null  $transport  the adapter's request rules
      *                                           (error codes, retries, the Link
      *                                           cap); installed innermost on the
-     *                                           client's plugin stack, replacing
-     *                                           any earlier one
+     *                                           operation's SDK snapshot, without
+     *                                           changing your client's plugins
      */
     public function __construct(
         private readonly Client $client,
@@ -45,13 +48,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     ) {
         $this->baseUrl = self::normalizeBaseUrl($baseUrl);
 
-        // knplabs keeps its plugin builder private, so it is read in knplabs'
-        // own class scope. A test double of Client has none, and is left alone.
-        $builder = \Closure::bind(static fn (Client $c): mixed => $c->httpClientBuilder, null, Client::class)($client);
-        if ($builder instanceof \Github\HttpClient\Builder) {
-            $builder->removePlugin(GitHubTransport::class);
-            $builder->addPlugin($transport ?? new GitHubTransport);
-        }
+        $this->transport = $transport ?? new GitHubTransport;
     }
 
     /**
@@ -135,6 +132,31 @@ final class GitHubProvider implements GitProvider, IssueProvider
         return 'https://'.$authority.($path === '' ? '' : '/'.$path);
     }
 
+    /**
+     * Use the app's current SDK configuration without installing our request
+     * rules on its client. A fresh builder snapshot preserves its plugins,
+     * cache, Enterprise address and later authentication changes. Adding our
+     * plugin rebuilds only the snapshot's HTTP chain. Nested app calls keep
+     * using the original chain, even while a provider operation is running.
+     */
+    private function guardedClient(): Client
+    {
+        $builder = \Closure::bind(static fn (Client $client): mixed => $client->httpClientBuilder, null, Client::class)($this->client);
+        if (! $builder instanceof Builder) {
+            // A test double without an HTTP builder does not send requests.
+            return $this->client;
+        }
+        $client = clone $this->client;
+        $builder = clone $builder;
+        $builder->removePlugin(GitHubTransport::class);
+        $builder->addPlugin($this->transport);
+        \Closure::bind(static function (Client $client, Builder $builder): void {
+            $client->httpClientBuilder = $builder;
+        }, null, Client::class)($client, $builder);
+
+        return $client;
+    }
+
     public function kind(): string
     {
         return 'github';
@@ -161,7 +183,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function repository(array $ref): array
     {
         self::repo($ref);
-        $data = $this->client->api('repo')->show($ref['owner'], $ref['name']);
+        $data = $this->guardedClient()->api('repo')->show($ref['owner'], $ref['name']);
 
         return [
             'provider' => 'github',
@@ -185,7 +207,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
         };
         $page = (int) ($query['cursor'] ?? 1);
         $perPage = self::pageLength($query['limit'] ?? null);
-        $items = $this->client->api('pull_request')->all($ref['owner'], $ref['name'], ['state' => $state, 'page' => $page, 'per_page' => $perPage]);
+        $items = $this->guardedClient()->api('pull_request')->all($ref['owner'], $ref['name'], ['state' => $state, 'page' => $page, 'per_page' => $perPage]);
 
         return ['items' => array_map($this->mapReview(...), $items)] + $this->nextCursor(count($items), $page, $perPage);
     }
@@ -193,7 +215,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function getReview(array $ref, int $number): array
     {
         self::repo($ref);
-        $data = $this->client->api('pull_request')->show($ref['owner'], $ref['name'], $number);
+        $data = $this->guardedClient()->api('pull_request')->show($ref['owner'], $ref['name'], $number);
 
         return $this->mapReview($data) + [
             'body' => $data['body'] ?? null,
@@ -220,7 +242,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             $params['draft'] = (bool) $input['draft'];
         }
 
-        $response = $this->client->getHttpClient()->post(
+        $response = $this->guardedClient()->getHttpClient()->post(
             '/repos/'.rawurlencode($ref['owner']).'/'.rawurlencode($ref['name']).'/pulls',
             ['Content-Type' => 'application/json'],
             json_encode($params, JSON_THROW_ON_ERROR),
@@ -234,7 +256,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
         self::repo($ref);
         self::revision($base, 'base');
         self::revision($head, 'head');
-        $data = $this->client->api('repo')->commits()->compare($ref['owner'], $ref['name'], $base, $head);
+        $data = $this->guardedClient()->api('repo')->commits()->compare($ref['owner'], $ref['name'], $base, $head);
 
         return [
             'aheadBy' => $data['ahead_by'],
@@ -258,7 +280,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
         // dropped either would report a red commit as green.
         self::repo($ref);
         self::revision($revision, 'revision');
-        $repo =$this->client->api('repo');
+        $repo = $this->guardedClient()->api('repo');
         $runs = $repo->checkRuns()->allForReference($ref['owner'], $ref['name'], $revision);
         $statuses = $repo->statuses()->combined($ref['owner'], $ref['name'], $revision);
 
@@ -305,7 +327,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             $params['assignee'] = $query['assignee'];
         }
 
-        $items = $this->client->api('issue')->all($ref['owner'], $ref['name'], $params);
+        $items = $this->guardedClient()->api('issue')->all($ref['owner'], $ref['name'], $params);
         $issues = array_values(array_filter($items, fn ($item) => ! isset($item['pull_request'])));
 
         // Paginate on what GitHub returned, not on what survived the filter: a
@@ -340,7 +362,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
     public function getIssue(array $ref, int $number): array
     {
         self::repo($ref);
-        $data = $this->client->api('issue')->show($ref['owner'], $ref['name'], $number);
+        $data = $this->guardedClient()->api('issue')->show($ref['owner'], $ref['name'], $number);
 
         if (isset($data['pull_request'])) {
             throw new \RuntimeException(
@@ -365,7 +387,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
             }
         }
 
-        return $this->mapIssue($this->client->api('issue')->create($ref['owner'], $ref['name'], $params));
+        return $this->mapIssue($this->guardedClient()->api('issue')->create($ref['owner'], $ref['name'], $params));
     }
 
     /**
@@ -385,13 +407,13 @@ final class GitHubProvider implements GitProvider, IssueProvider
             }
         }
 
-        return $this->mapIssue($this->client->api('issue')->update($ref['owner'], $ref['name'], $number, $params));
+        return $this->mapIssue($this->guardedClient()->api('issue')->update($ref['owner'], $ref['name'], $number, $params));
     }
 
     public function commentOnIssue(array $ref, int $number, string $body): array
     {
         self::repo($ref);
-        $data = $this->client->api('issue')->comments()->create($ref['owner'], $ref['name'], $number, ['body' => $body]);
+        $data = $this->guardedClient()->api('issue')->comments()->create($ref['owner'], $ref['name'], $number, ['body' => $body]);
 
         return ['id' => (string) $data['id'], 'webUrl' => $data['html_url']];
     }
@@ -418,7 +440,6 @@ final class GitHubProvider implements GitProvider, IssueProvider
             'updatedAt' => $item['updated_at'] ?? '',
         ];
     }
-
 
     private function mapReview(array $item): array
     {
