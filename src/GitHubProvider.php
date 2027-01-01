@@ -4,26 +4,84 @@ declare(strict_types=1);
 
 namespace FancyGit\GitHub;
 
+use FancyGit\Error\GitErrorCode;
+use FancyGit\Error\GitException;
 use FancyGit\Provider\GitProvider;
 use FancyGit\Provider\IssueProvider;
 use Github\Client;
+use Github\HttpClient\Builder;
 
 final class GitHubProvider implements GitProvider, IssueProvider
 {
+    private const DEFAULT_BASE_URL = 'https://api.github.com';
+
+    private readonly string $baseUrl;
+
     public function __construct(
         private readonly Client $client,
-        private readonly string $baseUrl = 'https://api.github.com',
-    ) {}
+        #[\SensitiveParameter] string $baseUrl = self::DEFAULT_BASE_URL,
+    ) {
+        $this->baseUrl = self::normalizeBaseUrl($baseUrl);
+        $this->installGuard();
+    }
 
-    public static function withToken(string $token, string $baseUrl = 'https://api.github.com'): self
+    public static function withToken(#[\SensitiveParameter] string $token, #[\SensitiveParameter] string $baseUrl = self::DEFAULT_BASE_URL): self
     {
-        $client = new Client;
+        if (preg_match('/^[\x21-\x7E]+\z/', $token) !== 1) {
+            throw new GitException(GitErrorCode::InvalidArgument, 'The GitHub token must contain visible ASCII without whitespace. Nothing was sent.');
+        }
+        $baseUrl = self::normalizeBaseUrl($baseUrl);
+        $client = new Client(null, null, $baseUrl === self::DEFAULT_BASE_URL ? null : $baseUrl);
         $client->authenticate($token, null, Client::AUTH_ACCESS_TOKEN);
-        if ($baseUrl !== 'https://api.github.com') {
-            $client->setEnterpriseUrl(rtrim($baseUrl, '/'));
+
+        return new self($client, $baseUrl);
+    }
+
+    private static function normalizeBaseUrl(#[\SensitiveParameter] string $url): string
+    {
+        // Control characters, whitespace and backslashes first: parsers disagree
+        // about all three, and a URL two parsers read differently is how a
+        // request reaches a host other than the one that was checked.
+        if ($url === '' || preg_match('/[\x00-\x20\x7F\\\\]/', $url) === 1) {
+            throw self::invalid('The GitHub base URL is empty or contains whitespace, control characters or a backslash.');
         }
 
-        return new self($client, rtrim($baseUrl, '/'));
+        $separator = strpos($url, '://');
+        if ($separator === false || $separator === 0) {
+            throw self::invalid('The GitHub base URL must be an absolute https URL, such as https://github.example.com.');
+        }
+        if (strtolower(substr($url, 0, $separator)) !== 'https') {
+            throw self::invalid('The GitHub base URL must use https. Over plain http the access token is readable by anything on the network path.');
+        }
+        if (strpbrk($url, '?#') !== false) {
+            throw self::invalid('The GitHub base URL must not contain a query string or fragment.');
+        }
+
+        [$authority, $path] = explode('/', substr($url, $separator + 3), 2) + [1 => ''];
+        if (str_contains($authority, '@')) {
+            throw self::invalid('The GitHub base URL must not contain credentials. Pass the token as the token argument.');
+        }
+
+        $authority = strtolower($authority);
+        if (preg_match('/^(\[[^\]]*\]|[^:]*)(?::([0-9]{1,5}))?\z/', $authority, $match) !== 1
+            || (isset($match[2]) && ((int) $match[2] < 1 || (int) $match[2] > 65535))) {
+            throw self::invalid('The GitHub base URL does not have a valid host name and port.');
+        }
+        $isHostname = preg_match('/^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*\z/', $match[1]) === 1;
+        $isIpv6 = str_starts_with($match[1], '[') && filter_var(substr($match[1], 1, -1), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        if (! $isHostname && ! $isIpv6) {
+            throw self::invalid('The GitHub base URL does not have a valid host name and port.');
+        }
+
+        // Plain segments only: no percent-encoding, no empty or dot segments.
+        $path = rtrim($path, '/');
+        foreach ($path === '' ? [] : explode('/', $path) as $segment) {
+            if (preg_match('/^[A-Za-z0-9._~-]+\z/', $segment) !== 1 || trim($segment, '.') === '') {
+                throw self::invalid('The GitHub base URL path may only be made of plain segments, such as /api/v3.');
+            }
+        }
+
+        return 'https://'.$authority.($path === '' ? '' : '/'.$path);
     }
 
     public function kind(): string
@@ -51,6 +109,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function repository(array $ref): array
     {
+        $this->guardRef($ref);
         $data = $this->client->api('repo')->show($ref['owner'], $ref['name']);
 
         return [
@@ -67,6 +126,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function listReviews(array $ref, array $query = []): array
     {
+        $this->guardRef($ref);
         $state = in_array($query['state'] ?? null, ['open', 'closed'], true) ? $query['state'] : 'all';
         $items = $this->client->api('pull_request')->all($ref['owner'], $ref['name'], ['state' => $state, 'per_page' => $query['limit'] ?? 30]);
 
@@ -75,6 +135,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function getReview(array $ref, int $number): array
     {
+        $this->guardRef($ref);
         $data = $this->client->api('pull_request')->show($ref['owner'], $ref['name'], $number);
 
         return $this->mapReview($data) + [
@@ -87,6 +148,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function createReview(array $ref, array $input): array
     {
+        $this->guardRef($ref);
         $data = $this->client->api('pull_request')->create($ref['owner'], $ref['name'], [
             'title' => $input['title'],
             'body' => $input['body'] ?? null,
@@ -100,6 +162,9 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function compare(array $ref, string $base, string $head): array
     {
+        $this->guardRef($ref);
+        self::revision($base);
+        self::revision($head);
         $data = $this->client->api('repo')->commits()->compare($ref['owner'], $ref['name'], $base, $head);
 
         return [
@@ -120,6 +185,8 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function checks(array $ref, string $revision): array
     {
+        $this->guardRef($ref);
+        self::revision($revision);
         $runs = $this->client->api('check')->runs()->allForReference($ref['owner'], $ref['name'], $revision);
 
         return array_map(static fn (array $run): array => [
@@ -142,6 +209,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
      */
     public function listIssues(array $ref, array $query = []): array
     {
+        $this->guardRef($ref);
         $params = [
             'state' => in_array($query['state'] ?? null, ['open', 'closed'], true) ? $query['state'] : 'open',
             'per_page' => $query['limit'] ?? 30,
@@ -161,6 +229,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function getIssue(array $ref, int $number): array
     {
+        $this->guardRef($ref);
         $data = $this->client->api('issue')->show($ref['owner'], $ref['name'], $number);
 
         if (isset($data['pull_request'])) {
@@ -178,6 +247,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function createIssue(array $ref, array $input): array
     {
+        $this->guardRef($ref);
         $params = ['title' => $input['title']];
         foreach (['body' => 'body', 'labels' => 'labels', 'assignees' => 'assignees'] as $from => $to) {
             if (! empty($input[$from])) {
@@ -197,6 +267,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
      */
     public function updateIssue(array $ref, int $number, array $input): array
     {
+        $this->guardRef($ref);
         $params = [];
         foreach (['title', 'body', 'state', 'labels', 'assignees'] as $key) {
             if (array_key_exists($key, $input)) {
@@ -209,6 +280,7 @@ final class GitHubProvider implements GitProvider, IssueProvider
 
     public function commentOnIssue(array $ref, int $number, string $body): array
     {
+        $this->guardRef($ref);
         $data = $this->client->api('issue')->comments()->create($ref['owner'], $ref['name'], $number, ['body' => $body]);
 
         return ['id' => (string) $data['id'], 'webUrl' => $data['html_url']];
@@ -237,7 +309,6 @@ final class GitHubProvider implements GitProvider, IssueProvider
         ];
     }
 
-
     private function mapReview(array $item): array
     {
         $state = ($item['merged'] ?? false) ? 'merged' : (($item['draft'] ?? false) ? 'draft' : ($item['state'] === 'open' ? 'open' : 'closed'));
@@ -252,6 +323,39 @@ final class GitHubProvider implements GitProvider, IssueProvider
             'targetBranch' => $item['base']['ref'],
             'author' => $item['user']['login'] ?? 'unknown',
         ];
+    }
+
+    private function installGuard(): void
+    {
+        $builder = \Closure::bind(static fn (Client $client): mixed => $client->httpClientBuilder, null, Client::class)($this->client);
+        if ($builder instanceof Builder) {
+            $builder->removePlugin(GitHubRequestGuard::class);
+            $builder->addPlugin(new GitHubRequestGuard);
+        }
+    }
+
+    private function guardRef(array $ref): void
+    {
+        foreach (['owner', 'name'] as $field) {
+            $value = $ref[$field] ?? null;
+            if (! is_string($value) || $value === '' || $value === '.' || $value === '..' || preg_match('~[/\\\\\x00-\x20\x7F]~', $value) === 1) {
+                throw self::invalid('The GitHub owner and name must each be one non-empty path segment. Nothing was sent.');
+            }
+        }
+        $this->installGuard();
+    }
+
+    private static function revision(string $value): void
+    {
+        $parts = explode('/', $value);
+        if ($value === '' || in_array('.', $parts, true) || in_array('..', $parts, true) || preg_match('/[\x00-\x20\x7F]/', $value) === 1) {
+            throw self::invalid('The GitHub revision must not be empty or contain whitespace, controls or dot components. Nothing was sent.');
+        }
+    }
+
+    private static function invalid(string $message): GitException
+    {
+        return new GitException(GitErrorCode::InvalidArgument, $message);
     }
 
     private static function checkState(?string $status, ?string $conclusion): string

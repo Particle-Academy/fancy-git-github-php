@@ -59,7 +59,7 @@ final class IssuesTest extends TestCase
         };
         $recorder = $spy;
 
-        $issues = $this->createMock(IssueApi::class);
+        $issues = $this->createStub(IssueApi::class);
         $issues->method('all')->willReturnCallback(function ($o, $r, $p = []) use ($recorder, $returns) {
             $recorder->calls[] = ['all', $p];
 
@@ -81,7 +81,7 @@ final class IssuesTest extends TestCase
             return $returns['update'] ?? [];
         });
 
-        $client = $this->createMock(Client::class);
+        $client = $this->createStub(Client::class);
         $client->method('api')->willReturn($issues);
 
         return $client;

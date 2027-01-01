@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Security
+
+- **HTTP-configured apps must switch to HTTPS and replace their old token.**
+  Base addresses and requests from an injected SDK now require HTTPS. Repository
+  operands are checked before requesting. Redirects remain on the configured
+  origin with a five-hop bound; same-origin redirects retain the SDK's existing
+  method/body behavior. SDK errors scrub the credential and keep no client
+  exception chain; app exceptions pass through unchanged. Custom PSR-18 clients
+  must not follow redirects internally.
+- The SDK minimum is `knplabs/github-api ^3.17`; Guzzle's minimum is `^7.17.4`
+  for its response-header parsing fix (GHSA-q8xj-qg45-4pvq). The lock also takes
+  the fixed HTTP client-common/message releases. **Consumer action:** update
+  this adapter and its dependencies, including `particle-academy/fancy-git`
+  0.2.2 on its maintenance line or 0.5.0 and later. No new dependency or PHP floor.
+
+### Fixed
+
+- The token factory passes a valid Enterprise address through the SDK's public
+  constructor. No configuration change is needed for an HTTPS address.
+
 ## [0.2.0] - 2026-07-31
 
 ### Added
